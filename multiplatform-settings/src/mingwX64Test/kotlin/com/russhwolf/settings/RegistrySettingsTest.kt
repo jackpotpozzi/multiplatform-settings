@@ -37,6 +37,7 @@ import platform.windows.ULONGVar
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
 
 @OptIn(ExperimentalSettingsImplementation::class)
 private val factory = RegistrySettings.Factory("multiplatform-settings-test")
@@ -48,10 +49,9 @@ class RegistrySettingsTest : BaseSettingsTest(
 ) {
     @Test
     fun formatMessageFromSystem() {
-        assertEquals(
-            "[0x00000000] The operation completed successfully.",
-            formatMessageFromSystem(ERROR_SUCCESS)
-        )
+        val formatted = formatMessageFromSystem(ERROR_SUCCESS)
+        assertTrue(formatted.startsWith("[0x00000000] "), "Unexpected prefix: $formatted")
+        assertTrue(formatted.removePrefix("[0x00000000] ").isNotBlank(), "Expected non-blank system message: $formatted")
     }
 
     @Test

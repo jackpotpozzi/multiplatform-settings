@@ -25,9 +25,22 @@ plugins {
 // https://github.com/gradle/gradle/issues/15383#issuecomment-779893192
 val libs = the<LibrariesForLibs>()
 
-version = libs.versions.multiplatformSettings.get()
+version = providers.gradleProperty("VERSION_NAME").orNull
+    ?: libs.versions.multiplatformSettings.get()
 
 publishing {
+    repositories {
+        val localRepoDir = providers.gradleProperty("LOCAL_M2").orNull
+            ?: providers.environmentVariable("COMPOSE_NATIVE_LOCAL_REPO").orNull
+            ?: providers.environmentVariable("LOCAL_M2").orNull
+        if (!localRepoDir.isNullOrBlank()) {
+            maven {
+                name = "localM2"
+                url = uri(file(localRepoDir))
+            }
+        }
+    }
+
     publications.withType<MavenPublication> {
         // Stub javadoc.jar artifact
         // TODO replace with Dokka outputs
