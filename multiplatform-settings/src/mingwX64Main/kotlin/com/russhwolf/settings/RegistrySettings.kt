@@ -26,17 +26,23 @@ import kotlinx.cinterop.alloc
 import kotlinx.cinterop.allocArray
 import kotlinx.cinterop.convert
 import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.nativeHeap
 import kotlinx.cinterop.ptr
 import kotlinx.cinterop.reinterpret
+import kotlinx.cinterop.set
 import kotlinx.cinterop.sizeOf
 import kotlinx.cinterop.toKString
 import kotlinx.cinterop.value
 import kotlinx.cinterop.wcstr
+import platform.windows.CRITICAL_SECTION
 import platform.windows.DWORDVar
 import platform.windows.ERROR_FILE_NOT_FOUND
+import platform.windows.ERROR_INVALID_HANDLE
+import platform.windows.ERROR_KEY_DELETED
 import platform.windows.ERROR_MORE_DATA
 import platform.windows.ERROR_NO_MORE_ITEMS
 import platform.windows.ERROR_SUCCESS
+import platform.windows.EnterCriticalSection
 import platform.windows.FORMAT_MESSAGE_ALLOCATE_BUFFER
 import platform.windows.FORMAT_MESSAGE_FROM_SYSTEM
 import platform.windows.FORMAT_MESSAGE_IGNORE_INSERTS
@@ -44,10 +50,12 @@ import platform.windows.FormatMessageW
 import platform.windows.HKEY
 import platform.windows.HKEYVar
 import platform.windows.HKEY_CURRENT_USER
+import platform.windows.InitializeCriticalSection
 import platform.windows.KEY_READ
 import platform.windows.KEY_WRITE
 import platform.windows.LANG_NEUTRAL
 import platform.windows.LPWSTRVar
+import platform.windows.LeaveCriticalSection
 import platform.windows.LocalFree
 import platform.windows.REG_DWORD
 import platform.windows.REG_OPTION_NON_VOLATILE
@@ -64,6 +72,9 @@ import platform.windows.SUBLANG_DEFAULT
 import platform.windows.ULONGLONGVar
 import platform.windows.ULONGVar
 import platform.windows.WCHARVar
+import kotlin.concurrent.AtomicInt
+import kotlin.experimental.ExperimentalNativeApi
+import kotlin.native.ref.createCleaner
 
 /**
  * A collection of storage-backed key-value data
@@ -83,6 +94,20 @@ import platform.windows.WCHARVar
  */
 @ExperimentalSettingsImplementation
 public class RegistrySettings public constructor(private val rootKeyName: String) : Settings {
+
+    private val handleHolder = HandleHolder(rootKeyName)
+
+    @OptIn(ExperimentalNativeApi::class)
+    @Suppress("unused")
+    private val cleaner = createCleaner(handleHolder) { it.dispose() }
+
+    internal fun close() {
+        handleHolder.close()
+    }
+
+    internal fun cachedHandleForTest(): HKEY? = handleHolder.cachedHandleForTest()
+
+    internal fun handleOpenCountForTest(): Int = handleHolder.openCountForTest()
 
     /**
      * A factory that can produce [Settings] instances.
@@ -189,7 +214,8 @@ public class RegistrySettings public constructor(private val rootKeyName: String
     public override fun getInt(key: String, defaultValue: Int): Int =
         getIntOrNull(key) ?: defaultValue
 
-    public override fun getIntOrNull(key: String): Int? = getRegistryValue<ULONGVar>(key, REG_DWORD)?.value?.toInt()
+    public override fun getIntOrNull(key: String): Int? =
+        getRegistryValue<ULONGVar, Int>(key, REG_DWORD) { it.value.toInt() }
 
     public override fun putLong(key: String, value: Long): Unit =
         putRegistryValue(key, REG_QWORD) { alloc<ULONGLONGVar> { this.value = value.toULong() } }
@@ -198,7 +224,7 @@ public class RegistrySettings public constructor(private val rootKeyName: String
         getLongOrNull(key) ?: defaultValue
 
     public override fun getLongOrNull(key: String): Long? =
-        getRegistryValue<ULONGLONGVar>(key, REG_QWORD)?.value?.toLong()
+        getRegistryValue<ULONGLONGVar, Long>(key, REG_QWORD) { it.value.toLong() }
 
     public override fun putString(key: String, value: String): Unit = registryOperation { rootKey ->
         // Variable length so this behaves a little differently than primitives
@@ -233,17 +259,45 @@ public class RegistrySettings public constructor(private val rootKeyName: String
         error.checkWinApiSuccess(ERROR_FILE_NOT_FOUND) { "Unable to query value length for key \"$key\"" }
         checkType(REG_SZ, type, key)
 
-        val value = allocArray<WCHARVar>(length.value.toInt())
-        RegQueryValueExW(
-            rootKey,
-            key,
-            null,
-            null,
-            value.reinterpret(),
-            length.ptr
-        ).checkWinApiSuccess { "Unable to query value for key \"$key\"" }
+        var result: String? = null
+        while (true) {
+            val byteLength = length.value.toInt()
+            if (byteLength == 0) {
+                result = ""
+                break
+            }
 
-        value.toKString()
+            // RegQueryValueExW reports data length in bytes, whereas allocArray<WCHARVar> takes UTF-16 code units.
+            val wcharCount = (byteLength + 1) / 2
+            val value = allocArray<WCHARVar>(wcharCount + 1)
+            value[wcharCount] = 0u
+            val readError = RegQueryValueExW(
+                rootKey,
+                key,
+                null,
+                type.ptr,
+                value.reinterpret(),
+                length.ptr
+            )
+            if (readError == ERROR_FILE_NOT_FOUND) {
+                result = null
+                break
+            }
+            if (readError == ERROR_MORE_DATA) continue
+            readError.checkWinApiSuccess { "Unable to query value for key \"$key\"" }
+            checkType(REG_SZ, type, key)
+
+            val actualByteLength = length.value.toInt()
+            result = if (actualByteLength == 0) {
+                ""
+            } else {
+                val actualWcharCount = minOf((actualByteLength + 1) / 2, wcharCount)
+                value[actualWcharCount] = 0u
+                value.toKString()
+            }
+            break
+        }
+        result
     }
 
     public override fun putFloat(key: String, value: Float): Unit =
@@ -253,7 +307,7 @@ public class RegistrySettings public constructor(private val rootKeyName: String
         getFloatOrNull(key) ?: defaultValue
 
     public override fun getFloatOrNull(key: String): Float? =
-        getRegistryValue<ULONGVar>(key, REG_DWORD)?.value?.toInt()?.let { Float.fromBits(it) }
+        getRegistryValue<ULONGVar, Float>(key, REG_DWORD) { Float.fromBits(it.value.toInt()) }
 
     public override fun putDouble(key: String, value: Double): Unit =
         putRegistryValue(key, REG_QWORD) { alloc<ULONGLONGVar> { this.value = value.toRawBits().toULong() } }
@@ -262,7 +316,7 @@ public class RegistrySettings public constructor(private val rootKeyName: String
         getDoubleOrNull(key) ?: defaultValue
 
     public override fun getDoubleOrNull(key: String): Double? =
-        getRegistryValue<ULONGLONGVar>(key, REG_QWORD)?.value?.toLong()?.let { Double.fromBits(it) }
+        getRegistryValue<ULONGLONGVar, Double>(key, REG_QWORD) { Double.fromBits(it.value.toLong()) }
 
     public override fun putBoolean(key: String, value: Boolean): Unit =
         putRegistryValue(key, REG_DWORD) { alloc<ULONGVar> { this.value = (if (value) 1u else 0u) } }
@@ -271,9 +325,13 @@ public class RegistrySettings public constructor(private val rootKeyName: String
         getBooleanOrNull(key) ?: defaultValue
 
     public override fun getBooleanOrNull(key: String): Boolean? =
-        getRegistryValue<DWORDVar>(key, REG_DWORD)?.value?.toInt()?.equals(0)?.not()
+        getRegistryValue<DWORDVar, Boolean>(key, REG_DWORD) { it.value.toInt() != 0 }
 
-    private inline fun <reified T : CVariable> getRegistryValue(key: String, expectedType: Int): T? =
+    private inline fun <reified T : CVariable, R> getRegistryValue(
+        key: String,
+        expectedType: Int,
+        crossinline transform: (T) -> R
+    ): R? =
         registryOperation { rootKey ->
             val value = alloc<T>()
             val type = alloc<DWORDVar>()
@@ -290,7 +348,7 @@ public class RegistrySettings public constructor(private val rootKeyName: String
                 null
             } else {
                 checkType(expectedType, type, key)
-                value
+                transform(value)
             }
         }
 
@@ -309,27 +367,121 @@ public class RegistrySettings public constructor(private val rootKeyName: String
         ).checkWinApiSuccess { "Unable to put value for key \"$key\"" }
     }
 
-    private fun <T> registryOperation(action: MemScope.(rootKey: HKEY) -> T): T = memScoped {
-        val hkey = alloc<HKEYVar>()
-        return try {
-            RegCreateKeyExW(
-                HKEY_CURRENT_USER,
-                rootKeyName,
-                0u,
-                null,
-                REG_OPTION_NON_VOLATILE.toUInt(),
-                (KEY_READ or KEY_WRITE).toUInt(),
-                null,
-                hkey.ptr,
-                null
-            ).checkWinApiSuccess { "Unable to create/open registry key for \"$rootKeyName\"" }
+    private fun <T> registryOperation(action: MemScope.(rootKey: HKEY) -> T): T =
+        handleHolder.withKey(action)
+}
 
-            action(hkey.value!!)
+private object RegistryHandleLocks {
+    private const val STRIPE_COUNT = 16
+    private val nextStripe = AtomicInt(0)
+    private val locks: Array<CRITICAL_SECTION> = Array(STRIPE_COUNT) {
+        nativeHeap.alloc<CRITICAL_SECTION>().also { cs ->
+            InitializeCriticalSection(cs.ptr)
+        }
+    }
+
+    fun nextStripeIndex(): Int = (nextStripe.addAndGet(1) and 0x7fffffff) % STRIPE_COUNT
+
+    fun <T> withLock(stripeIndex: Int, block: () -> T): T {
+        val lock = locks[stripeIndex]
+        EnterCriticalSection(lock.ptr)
+        return try {
+            block()
         } finally {
-            RegCloseKey(hkey.value).checkWinApiSuccess { "Unable to close registry key for \"$rootKeyName\"" }
+            LeaveCriticalSection(lock.ptr)
         }
     }
 }
+
+private class HandleHolder(private val rootKeyName: String) {
+    private val stripeIndex: Int = RegistryHandleLocks.nextStripeIndex()
+    private var hkey: HKEY? = null
+    private var disposed: Boolean = false
+    private var openCount: Int = 0
+
+    fun <T> withKey(action: MemScope.(rootKey: HKEY) -> T): T =
+        RegistryHandleLocks.withLock(stripeIndex) {
+            if (disposed) {
+                return@withLock withTemporaryKey(action)
+            }
+
+            val key = hkey ?: openKeyLocked().also { hkey = it }
+            try {
+                memScoped { action(key) }
+            } catch (e: RegistryHandleInvalidatedException) {
+                discardKeyLocked(key, closeHandle = e.errorCode != ERROR_INVALID_HANDLE)
+                val reopened = openKeyLocked().also { hkey = it }
+                memScoped { action(reopened) }
+            }
+        }
+
+    fun close() {
+        RegistryHandleLocks.withLock(stripeIndex) {
+            closeCurrentLocked()
+        }
+    }
+
+    fun dispose() {
+        RegistryHandleLocks.withLock(stripeIndex) {
+            disposed = true
+            closeCurrentLocked()
+        }
+    }
+
+    fun cachedHandleForTest(): HKEY? =
+        RegistryHandleLocks.withLock(stripeIndex) { hkey }
+
+    fun openCountForTest(): Int =
+        RegistryHandleLocks.withLock(stripeIndex) { openCount }
+
+    private fun <T> withTemporaryKey(action: MemScope.(rootKey: HKEY) -> T): T {
+        val tempKey = openKeyLocked()
+        return try {
+            memScoped { action(tempKey) }
+        } finally {
+            RegCloseKey(tempKey)
+        }
+    }
+
+    private fun openKeyLocked(): HKEY = memScoped {
+        val hkeyVar = alloc<HKEYVar>()
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            rootKeyName,
+            0u,
+            null,
+            REG_OPTION_NON_VOLATILE.toUInt(),
+            (KEY_READ or KEY_WRITE).toUInt(),
+            null,
+            hkeyVar.ptr,
+            null
+        ).checkWinApiSuccess { "Unable to create/open registry key for \"$rootKeyName\"" }
+        openCount++
+        hkeyVar.value!!
+    }
+
+    private fun discardKeyLocked(badKey: HKEY, closeHandle: Boolean) {
+        if (hkey == badKey) {
+            hkey = null
+        }
+        if (closeHandle) {
+            RegCloseKey(badKey)
+        }
+    }
+
+    private fun closeCurrentLocked() {
+        val current = hkey
+        if (current != null) {
+            hkey = null
+            RegCloseKey(current)
+        }
+    }
+}
+
+private class RegistryHandleInvalidatedException(
+    val errorCode: Int,
+    message: String
+) : IllegalStateException(message)
 
 private fun checkType(expected: Int, actual: DWORDVar, key: String) =
     check(actual.value.toInt() == expected) {
@@ -338,7 +490,13 @@ private fun checkType(expected: Int, actual: DWORDVar, key: String) =
 
 
 private fun Int.checkWinApiSuccess(vararg expectedErrors: Int, message: () -> String) {
-    if (this != ERROR_SUCCESS && this !in expectedErrors) error("${message()}: ${formatMessageFromSystem(this)}")
+    if (this != ERROR_SUCCESS && this !in expectedErrors) {
+        val errorMessage = "${message()}: ${formatMessageFromSystem(this)}"
+        if (this == ERROR_INVALID_HANDLE || this == ERROR_KEY_DELETED) {
+            throw RegistryHandleInvalidatedException(this, errorMessage)
+        }
+        error(errorMessage)
+    }
 }
 
 internal fun formatMessageFromSystem(errorCode: Int): String = memScoped {
