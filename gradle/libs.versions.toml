@@ -1,30 +1,30 @@
 [versions]
-multiplatformSettings = "1.3.0-native1"
+multiplatformSettings = "1.3.0-native2"
 
-kotlin = "2.1.0"
+kotlin = "2.5.0"
 #noinspection GradleDependency
-conventionKotlin = "2.0.21" # Convention plugins sometimes need older Kotlin for compatibility with kotlin-dsl plugin
+conventionKotlin = "2.0.21" # Convention plugins match Gradle 8.14.x embedded Kotlin for kotlin-dsl compatibility
 
-android-gradle = "8.7.2"
+android-gradle = "8.13.2"
 android-minSdk = "21"
 android-compileSdk = "35"
 
-kotlinx-browser = "0.3"
-kotlinx-coroutines = "1.9.0"
-kotlinx-serialization = "1.7.3"
+kotlinx-browser = "0.6.1"
+kotlinx-coroutines = "1.11.0"
+kotlinx-serialization = "1.13.0"
 
-androidx-datastore = "1.1.1"
+androidx-datastore = "1.3.0"
 androidx-preference = "1.2.1"
 androidx-startup = "1.2.0"
-androidx-test = "1.6.1"
-androidx-testExt = "1.2.1"
+androidx-test = "1.7.0"
+androidx-testExt = "1.3.0"
 
-binaryCompatibilityValidator = "0.16.3"
+binaryCompatibilityValidator = "0.18.2"
 nexus-publish = "2.0.0"
 junit = "4.13.2"
-okio = "3.9.1"
-robolectric = "4.14.1"
-turbine = "1.2.0"
+okio = "3.18.2"
+robolectric = "4.18.1"
+turbine = "1.2.1"
 
 
 [libraries]

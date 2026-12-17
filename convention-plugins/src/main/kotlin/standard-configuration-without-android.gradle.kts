@@ -68,13 +68,11 @@ kotlin {
                     withMacos()
                     withTvos()
 
-                    withWatchosX64()
                     withWatchosDeviceArm64()
                     withWatchosSimulatorArm64()
                 }
 
                 group("apple32") {
-                    withWatchosArm32()
                     withWatchosArm64() // NB this is weird target w/ 32-bit numbers
                 }
             }

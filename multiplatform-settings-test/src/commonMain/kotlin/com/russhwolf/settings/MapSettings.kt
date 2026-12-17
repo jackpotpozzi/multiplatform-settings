@@ -32,7 +32,7 @@ package com.russhwolf.settings
  */
 public class MapSettings public constructor(private val delegate: MutableMap<String, Any> = mutableMapOf()) :
     ObservableSettings {
-    private val listeners = mutableListOf<() -> Any>()
+    private val listeners = mutableListOf<() -> Unit>()
     private fun invokeListeners() = listeners.forEach { it() }
 
     public constructor(vararg items: Pair<String, Any>) : this(mutableMapOf(*items))
@@ -246,7 +246,7 @@ public class MapSettings public constructor(private val delegate: MutableMap<Str
      * is mutated by something other than the `MapSettings` instance that originally created the listener.
      */
     public class Listener internal constructor(
-        private val listeners: MutableList<() -> Any>,
+        private val listeners: MutableList<() -> Unit>,
         private val listener: () -> Unit
     ) : SettingsListener {
         public override fun deactivate() {

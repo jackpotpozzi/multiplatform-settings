@@ -274,7 +274,7 @@ public fun <T> Settings.removeValue(
         return
     }
     val enumerator = SettingsRemover(this, key, serializersModule)
-    serializer.deserialize(enumerator)
+    serializer.deserialize(enumerator).let {}
     enumerator.removeKeys()
 }
 
